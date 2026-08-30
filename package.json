@@ -1,0 +1,27 @@
+{
+  "name": "@pj21/create-expo-app",
+  "version": "1.0.0",
+  "description": "Scaffold a new Expo app from the pooyaj21/expo-template repo",
+  "type": "module",
+  "bin": {
+    "create-expo-app": "bin/create-expo-app.js"
+  },
+  "files": [
+    "bin",
+    "src"
+  ],
+  "engines": {
+    "node": ">=18.3.0"
+  },
+  "scripts": {
+    "check": "node --check bin/create-expo-app.js"
+  },
+  "keywords": [
+    "expo",
+    "react-native",
+    "template",
+    "scaffold",
+    "vlfa"
+  ],
+  "license": "MIT"
+}
