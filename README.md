@@ -75,6 +75,17 @@ interpretation.
 A failed clone cleans up after itself, so a retry is not blocked by the wreckage
 of the last attempt.
 
+## Paths with spaces are refused
+
+Xcode and CocoaPods run build phases through an unquoted shell, so a space
+anywhere in a project's absolute path truncates it. expo-constants' "Generate
+app.config" phase then fails with `No such file or directory: /Users/you/My` and
+nothing points at the real cause.
+
+The CLI checks the resolved path up front and refuses. The directory it picks
+never has a space — an ancestor usually does, so run it from somewhere like
+`~/Projects`, not `~/My Projects`.
+
 ## Publishing
 
 The unscoped name `create-expo-app` belongs to Expo on npm, so this publishes

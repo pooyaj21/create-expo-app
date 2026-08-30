@@ -132,6 +132,21 @@ export const main = (argv) => {
   }
 
   const targetDir = path.resolve(process.cwd(), names.directory);
+
+  // Caught here rather than 20 minutes into an iOS build: Xcode and CocoaPods
+  // run build phases through an unquoted shell, so a space anywhere in the
+  // absolute path truncates it. expo-constants' "Generate app.config" phase
+  // fails with `No such file or directory: /Users/you/My` and nothing points at
+  // the real cause. The directory this CLI picks never has one — an ancestor
+  // usually does.
+  if (/\s/.test(targetDir)) {
+    fail(
+      `The project path contains a space:\n  ${targetDir}`,
+      "iOS builds fail on paths with spaces. Move somewhere without one, or pass --dir <path>.",
+    );
+    return;
+  }
+
   if (!isEmptyDir(targetDir)) {
     fail(
       `${names.directory} already exists and is not empty.`,
