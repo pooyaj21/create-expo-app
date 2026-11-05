@@ -11,6 +11,7 @@ import {
   isEmptyDir,
   seedEnvFile,
   seedExpoEnvTypes,
+  setupGitCrypt,
 } from "./scaffold.js";
 import {
   DEFAULT_TEMPLATE,
@@ -44,7 +45,7 @@ ${bold("Options")}
   --template <spec>  Repo, git URL, or local path       ${dim(`(default ${DEFAULT_TEMPLATE})`)}
   --ref <branch>     Template branch or tag             ${dim("(default the repo's default branch)")}
   --no-install       Skip npm install
-  --no-git           Skip git init
+  --no-git           Skip git init (and git-crypt)
   -h, --help         Show this
   -v, --version      Show the CLI version
 
@@ -175,17 +176,62 @@ export const main = (argv) => {
     fail(error.message);
     return;
   }
-  if (seedEnvFile(targetDir)) info(".env created from .env.example");
+
+  const envSeed = seedEnvFile(targetDir);
+  if (envSeed === "replaced-encrypted") {
+    info("replaced encrypted .env with .env.example");
+  } else if (envSeed === "created") {
+    info(".env created from .env.example");
+  }
   if (seedExpoEnvTypes(targetDir)) info("expo-env.d.ts added");
   done("Template ready");
 
+  let gitCryptResult = null;
   if (shouldInitGit) {
     step("Initialising git");
     // Before install: husky's `prepare` script wants a repository. It exits
     // cleanly without one, but the hooks would simply never be installed.
-    if (run("git", ["init", "--quiet"], targetDir))
+    if (run("git", ["init", "--quiet"], targetDir)) {
       done("Repository initialised");
-    else warn("git init failed — carrying on without it");
+      try {
+        gitCryptResult = setupGitCrypt(targetDir, {
+          slug: names.slug,
+          enabled: true,
+        });
+      } catch (error) {
+        fail(error.message);
+        return;
+      }
+    } else {
+      warn("git init failed — carrying on without it");
+      gitCryptResult = setupGitCrypt(targetDir, {
+        slug: names.slug,
+        enabled: false,
+      });
+    }
+  } else {
+    gitCryptResult = setupGitCrypt(targetDir, {
+      slug: names.slug,
+      enabled: false,
+    });
+  }
+
+  if (gitCryptResult?.mode === "encrypted") {
+    if (gitCryptResult.keyExisted) {
+      warn(
+        `git-crypt key already exists at ${gitCryptResult.keyPath} — not overwriting`,
+      );
+    } else {
+      done(`git-crypt key → ${gitCryptResult.keyPath}`);
+    }
+    info("back it up in your password manager");
+  } else if (gitCryptResult?.mode === "gitignored") {
+    warn(
+      `${gitCryptResult.reason}. .env will be gitignored instead of encrypted.`,
+    );
+    info(
+      "Enable later: brew install git-crypt && git-crypt init && git-crypt export-key ~/.config/git-crypt/<slug>.key",
+    );
   }
 
   if (shouldInstall) {
@@ -197,12 +243,19 @@ export const main = (argv) => {
     }
   }
 
+  const keyLine =
+    gitCryptResult?.mode === "encrypted"
+      ? `\n  ${dim("# git-crypt key:")} ${gitCryptResult.keyPath}`
+      : "";
+
   console.log(`
 ${bold("Done.")} Next:
 
-  cd ${names.directory}${shouldInstall ? "" : "\n  npm install"}
-  ${dim("# fill in the API URLs in .env")}
-  npm start
+  cd ${names.directory}${shouldInstall ? "" : "\n  npm install"}${keyLine}
+  ${dim("# fill in API URLs / signing vars in .env")}
+  npm run ios          ${dim("# or: npm run android")}
+
+  ${dim("Walkthrough:")} docs/new-project.md
 
 Then make it yours:
   ${dim("1.")} palette   src/common/presentation/theme/AppColor.ts

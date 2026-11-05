@@ -1,90 +1,110 @@
 import fs from "node:fs";
 import path from "node:path";
-
-/** Replace exactly once, and shout if the anchor has moved. */
-const replaceOrThrow = (contents, pattern, replacement, file) => {
-  if (!pattern.test(contents)) {
-    throw new Error(
-      `Could not find ${pattern} in ${file}. The template changed — update the CLI's rewrite rules.`,
-    );
-  }
-  return contents.replace(pattern, replacement);
-};
+import { spawnSync } from "node:child_process";
+import os from "node:os";
 
 /**
- * Rewrites the template's identity into the new project's.
+ * Runs the template's own rename script so identity stays a single code path.
  *
- * These anchors are the constants at the top of `app.config.ts`, which exist in
- * that shape precisely so a rename is a handful of exact replacements rather
- * than a regex over the whole file.
+ * The script is plain Node + fs/path (no node_modules), so it can run before
+ * `npm install`. It rewrites app.config.js IDENTITY, package.json name, Maestro
+ * appId, README title, and leftover template strings — we only still own the
+ * version reset afterwards, because the script leaves package.json.version alone.
  */
 export const applyIdentity = (targetDir, names) => {
-  const configPath = path.join(targetDir, "app.config.ts");
-  let config = fs.readFileSync(configPath, "utf8");
+  const scriptPath = path.join(targetDir, "scripts", "rename-project.js");
+  if (!fs.existsSync(scriptPath)) {
+    throw new Error(
+      `Missing scripts/rename-project.js in ${targetDir}. ` +
+        "The template is expected to ship its own rename script — update the CLI or the template.",
+    );
+  }
 
-  config = replaceOrThrow(
-    config,
-    /const APP_NAME = ".*";/,
-    `const APP_NAME = "${names.displayName}";`,
-    "app.config.ts",
-  );
-  config = replaceOrThrow(
-    config,
-    /const APP_SLUG = ".*";/,
-    `const APP_SLUG = "${names.slug}";`,
-    "app.config.ts",
-  );
-  config = replaceOrThrow(
-    config,
-    /const APP_SCHEME = ".*";/,
-    `const APP_SCHEME = "${names.scheme}";`,
-    "app.config.ts",
-  );
-  config = replaceOrThrow(
-    config,
-    /const IOS_BUNDLE_ID = ".*";/,
-    `const IOS_BUNDLE_ID = "${names.bundleId}";`,
-    "app.config.ts",
-  );
-  config = replaceOrThrow(
-    config,
-    /const ANDROID_PACKAGE = ".*";/,
-    `const ANDROID_PACKAGE = "${names.bundleId}";`,
-    "app.config.ts",
+  const result = spawnSync(
+    process.execPath,
+    [
+      scriptPath,
+      "--name",
+      names.displayName,
+      "--slug",
+      names.slug,
+      "--bundle-id",
+      names.bundleId,
+      "--scheme",
+      names.scheme,
+    ],
+    { cwd: targetDir, encoding: "utf8" },
   );
 
-  fs.writeFileSync(configPath, config);
+  if (result.error) {
+    throw new Error(
+      `Could not run scripts/rename-project.js: ${result.error.message}`,
+    );
+  }
 
+  if (result.status !== 0) {
+    const detail = (result.stderr || result.stdout || "")
+      .trim()
+      .split("\n")
+      .slice(-8)
+      .join("\n  ");
+    throw new Error(
+      `scripts/rename-project.js exited with ${result.status}.` +
+        (detail ? `\n  ${detail}` : ""),
+    );
+  }
+
+  if (result.stdout?.trim()) process.stdout.write(result.stdout);
+  if (result.stderr?.trim()) process.stderr.write(result.stderr);
+
+  // The rename script updates package.json name but not version — a new app
+  // should not inherit the template's semver.
   const packagePath = path.join(targetDir, "package.json");
   const pkg = JSON.parse(fs.readFileSync(packagePath, "utf8"));
-  pkg.name = names.slug;
-  pkg.version = "1.0.0";
-  fs.writeFileSync(packagePath, `${JSON.stringify(pkg, null, 2)}\n`);
-
-  // The README's first heading is the one place the template's own name would
-  // otherwise stare back at the reader.
-  const readmePath = path.join(targetDir, "README.md");
-  if (fs.existsSync(readmePath)) {
-    const readme = fs.readFileSync(readmePath, "utf8");
-    fs.writeFileSync(
-      readmePath,
-      readme.replace(/^# .*$/m, `# ${names.displayName}`),
-    );
+  if (pkg.version !== "1.0.0") {
+    pkg.version = "1.0.0";
+    fs.writeFileSync(packagePath, `${JSON.stringify(pkg, null, 2)}\n`);
   }
 };
 
 /**
- * `.env` is gitignored, so it never ships with the template — without this the
- * first `npm start` reads an empty config and every request goes nowhere.
+ * The template commits `.env` encrypted with git-crypt. A fresh scaffold needs a
+ * plaintext starter, not ciphertext that `dotenv` cannot parse — so an encrypted
+ * file is replaced from `.env.example`.
+ *
+ * @returns {"created" | "replaced-encrypted" | false}
  */
 export const seedEnvFile = (targetDir) => {
   const example = path.join(targetDir, ".env.example");
   const target = path.join(targetDir, ".env");
-  if (fs.existsSync(example) && !fs.existsSync(target)) {
-    fs.copyFileSync(example, target);
-    return true;
+
+  if (!fs.existsSync(example)) return false;
+
+  if (fs.existsSync(target)) {
+    // git-crypt ciphertext starts with the 9-byte magic "\0GITCRYPT" (often
+    // followed by another NUL). Compare a prefix — Buffer.equals needs equal lengths.
+    const magic = Buffer.from("\0GITCRYPT");
+    const header = Buffer.alloc(magic.length);
+    const fd = fs.openSync(target, "r");
+    let bytesRead = 0;
+    try {
+      bytesRead = fs.readSync(fd, header, 0, magic.length, 0);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (
+      bytesRead === magic.length &&
+      header.equals(magic)
+    ) {
+      fs.unlinkSync(target);
+      fs.copyFileSync(example, target);
+      return "replaced-encrypted";
+    }
+    return false;
   }
-  return false;
+
+  fs.copyFileSync(example, target);
+  return "created";
 };
 
 /**
@@ -103,6 +123,104 @@ export const seedExpoEnvTypes = (targetDir) => {
       "// Generated by Expo. Commit it: it is what the project typechecks against.\n",
   );
   return true;
+};
+
+/**
+ * Give the new project its own git-crypt key (never reuse the template's), or
+ * fall back to gitignoring `.env` when git-crypt is unavailable / git is off.
+ *
+ * @returns {{
+ *   mode: "encrypted",
+ *   keyPath: string,
+ *   keyExisted: boolean,
+ * } | {
+ *   mode: "gitignored",
+ *   reason: string,
+ * }}
+ */
+export const setupGitCrypt = (targetDir, { slug, enabled }) => {
+  if (!enabled) {
+    return fallBackToGitignoredEnv(
+      targetDir,
+      "--no-git was passed, so git-crypt was skipped",
+    );
+  }
+
+  const probe = spawnSync("git-crypt", ["--version"], {
+    encoding: "utf8",
+    stdio: "pipe",
+  });
+  if (probe.error?.code === "ENOENT" || probe.status !== 0) {
+    return fallBackToGitignoredEnv(targetDir, "git-crypt is not installed");
+  }
+
+  // Drop the template keyring so collaborators with the old key cannot decrypt.
+  fs.rmSync(path.join(targetDir, ".git-crypt"), {
+    recursive: true,
+    force: true,
+  });
+
+  const init = spawnSync("git-crypt", ["init"], {
+    cwd: targetDir,
+    encoding: "utf8",
+  });
+  if (init.status !== 0) {
+    const detail = (init.stderr || init.stdout || "").trim();
+    throw new Error(
+      `git-crypt init failed.` + (detail ? `\n  ${detail}` : ""),
+    );
+  }
+
+  const keyDir = path.join(os.homedir(), ".config", "git-crypt");
+  fs.mkdirSync(keyDir, { recursive: true });
+  const keyPath = path.join(keyDir, `${slug}.key`);
+
+  if (fs.existsSync(keyPath)) {
+    return { mode: "encrypted", keyPath, keyExisted: true };
+  }
+
+  const exported = spawnSync("git-crypt", ["export-key", keyPath], {
+    cwd: targetDir,
+    encoding: "utf8",
+  });
+  if (exported.status !== 0) {
+    const detail = (exported.stderr || exported.stdout || "").trim();
+    throw new Error(
+      `git-crypt export-key failed.` + (detail ? `\n  ${detail}` : ""),
+    );
+  }
+  fs.chmodSync(keyPath, 0o600);
+
+  return { mode: "encrypted", keyPath, keyExisted: false };
+};
+
+const fallBackToGitignoredEnv = (targetDir, reason) => {
+  const attributesPath = path.join(targetDir, ".gitattributes");
+  if (fs.existsSync(attributesPath)) {
+    const before = fs.readFileSync(attributesPath, "utf8");
+    const filtered = before
+      .split("\n")
+      .filter((line) => line.trim() !== ".env filter=git-crypt diff=git-crypt");
+    // Preserve a trailing newline only when there is still content.
+    const body = filtered.join("\n").replace(/^\n+|\n+$/g, "");
+    if (body.length === 0) fs.unlinkSync(attributesPath);
+    else fs.writeFileSync(attributesPath, `${body}\n`);
+  }
+
+  const gitignorePath = path.join(targetDir, ".gitignore");
+  const existing = fs.existsSync(gitignorePath)
+    ? fs.readFileSync(gitignorePath, "utf8")
+    : "";
+  const hasEnv = existing.split("\n").some((line) => line.trim() === ".env");
+  if (!hasEnv) {
+    const next =
+      existing.endsWith("\n") || existing.length === 0
+        ? `${existing}.env\n`
+        : `${existing}\n.env\n`;
+    fs.writeFileSync(gitignorePath, next);
+  }
+
+  return { mode: "gitignored", reason };
 };
 
 export const isEmptyDir = (dir) => {

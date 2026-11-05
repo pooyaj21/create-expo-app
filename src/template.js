@@ -80,6 +80,13 @@ const copyLocal = (sourceDir, targetDir) => {
 
     const source = path.join(sourceDir, entry.name);
     const destination = path.join(targetDir, entry.name);
+    // The template's .claude/{rules,skills} are relative symlinks into .ai/ —
+    // copyFileSync cannot copy a directory symlink (ENOTSUP), so recreate the
+    // link as-is instead of following it.
+    if (entry.isSymbolicLink()) {
+      fs.symlinkSync(fs.readlinkSync(source), destination);
+      continue;
+    }
     if (entry.isDirectory()) copyLocal(source, destination);
     else fs.copyFileSync(source, destination);
   }
@@ -133,9 +140,14 @@ export const fetchTemplate = (template, targetDir) => {
     if (template.kind === "local") copyLocal(template.path, targetDir);
     else cloneGit(template, targetDir);
 
-    if (!fs.existsSync(path.join(targetDir, "app.config.ts"))) {
+    // Template moved from app.config.ts → app.config.js (IDENTITY block). Accept
+    // either so an older checkout still scaffolds until everything has caught up.
+    const hasConfig =
+      fs.existsSync(path.join(targetDir, "app.config.js")) ||
+      fs.existsSync(path.join(targetDir, "app.config.ts"));
+    if (!hasConfig) {
       throw new Error(
-        `${template.label} does not look like the Expo template — no app.config.ts in it.`,
+        `${template.label} does not look like the Expo template — no app.config.js in it.`,
       );
     }
   } catch (error) {

@@ -34,7 +34,7 @@ disagree.
 | `--template <spec>` | Repo, git URL, or local path (default `pooyaj21/expo-template`) |
 | `--ref <branch>`    | Template branch or tag (default: the repo's default branch)     |
 | `--no-install`      | Skip `npm install`                                              |
-| `--no-git`          | Skip `git init`                                                 |
+| `--no-git`          | Skip `git init` and git-crypt setup                             |
 | `-h, --help`        | Usage                                                           |
 | `-v, --version`     | CLI version                                                     |
 
@@ -63,14 +63,21 @@ interpretation.
    on a clean slate rather than inheriting the template's history. (A local
    `--template` path is copied instead, skipping `node_modules`, `.git`,
    `.expo`, `ios`, `android`, `.idea`, `.env` and husky's generated `.husky/_`.)
-2. Rewrites the identity constants at the top of `app.config.ts`, the `name` in
-   `package.json`, and the README heading. If those constants ever move, it
-   fails loudly rather than emitting a project still called "App Template".
-3. Creates `.env` from `.env.example`, so the first `npm start` has a config,
-   and `expo-env.d.ts` if the template does not carry one — without it a fresh
-   clone cannot typecheck until someone runs `expo start`.
-4. `git init`, then `npm install` — in that order, because husky's `prepare`
-   installs its hooks into a repository that has to exist first.
+2. Runs the template's own `scripts/rename-project.js` with `--name` / `--slug` /
+   `--bundle-id` / `--scheme` (plain Node, no `node_modules` needed) so identity
+   stays one code path with the template. Resets `package.json` version to
+   `1.0.0` afterwards. Missing script or non-zero exit fails loudly.
+3. Seeds `.env` from `.env.example`. If a committed git-crypt-encrypted `.env`
+   arrived with the clone (bytes starting `\0GITCRYPT`), it is deleted first and
+   replaced — ciphertext is useless until unlocked, and a new project should not
+   keep the template's secrets.
+4. `git init`, then (when `git-crypt` is on `PATH`) `git-crypt init` + export the
+   key to `~/.config/git-crypt/<slug>.key` (mkdir, chmod 600; never overwrites an
+   existing key file). Without `git-crypt` or with `--no-git`, the
+   `.env filter=git-crypt …` line is removed from `.gitattributes` and `.env` is
+   added to `.gitignore` instead. Never commits.
+5. `npm install` last — husky's `prepare` needs the repository from step 4.
+   Also seeds `expo-env.d.ts` if the template does not carry one.
 
 A failed clone cleans up after itself, so a retry is not blocked by the wreckage
 of the last attempt.
